@@ -10,7 +10,7 @@
     native: !!NATIVE, away: false,
     guest: null, guestDur: pref('guest_dur', 3600000), guestUntil: store.get('guest_until', 0), guestBusy: '',
     histRange: 24, alerts: { offSince: 0, weakSince: 0, buzzed: '' }, quietUntil: 0,
-    guestChecked: false, guestPending: null, unreachable: 0, showPast: false, gameSince: store.get('game_since', 0)
+    guestChecked: false, guestPending: null, unreachable: 0, showPast: false, showHidden: false, gameSince: store.get('game_since', 0)
   };
   // Ancienne version : un seul appareil de jeu
   if (!S.game.picks) {
@@ -359,7 +359,7 @@
   function viewGame() {
     var g = S.game, h = '';
     var known = S.devices.filter(function (d) { return !d.excluded; });
-    var online = known.filter(function (d) { return d.online; }), before = groupPast(known.filter(function (d) { return !d.online && (isPick(d.mac) || !unnamed(d)); }));
+    var online = known.filter(function (d) { return d.online; }), before = groupPast(known.filter(function (d) { return !d.online && (isPick(d.mac) || (!unnamed(d) && !isHidden(d))); }));
     var names = pickNames();
     h += '<div class="lead" style="margin-top:14px">Les appareils que tu choisis gardent toute la vitesse. Les autres sont ralentis tant que le mode jeu est actif.</div>';
     h += '<button class="gamebtn' + (g.on ? ' on' : '') + '" data-a="game"' + (g.busy ? ' disabled' : '') + '>' + svg('game', 46, g.on ? C.jeu : C.brume) +
@@ -415,10 +415,13 @@
     return h;
   }
 
+  function isHidden(d) { return store.get('hidden', []).indexOf(d.mac) >= 0; }
   function viewDevices() {
-    var c = S.devices.filter(function (d) { return d.online && !d.excluded; }),
-      x = S.devices.filter(function (d) { return d.excluded; }),
-      p = S.devices.filter(function (d) { return !d.online && !d.excluded; });
+    var hiddenList = S.devices.filter(function (d) { return isHidden(d) && !d.online; });
+    var shown = S.devices.filter(function (d) { return d.online || !isHidden(d); });
+    var c = shown.filter(function (d) { return d.online && !d.excluded; }),
+      x = shown.filter(function (d) { return d.excluded; }),
+      p = shown.filter(function (d) { return !d.online && !d.excluded; });
     function row(d) {
       var col = d.excluded ? C.rouge : d.blocked ? C.or : d.online ? C.vert : C.brume;
       var tags = [];
@@ -445,6 +448,10 @@
         if (S.showPast) h += '<div class="list" style="margin-top:10px">' + anon.map(row).join('') + '</div>';
         h += '<button class="link" data-a="showpast">' + (S.showPast ? 'Masquer les appareils sans nom' : 'Voir ' + anon.length + ' appareil' + (anon.length > 1 ? 's' : '') + ' sans nom') + '</button>';
       }
+    }
+    if (hiddenList.length) {
+      if (S.showHidden) h += '<div class="sec">Masqués dans MaBox, ' + hiddenList.length + '</div><div class="list">' + hiddenList.map(row).join('') + '</div>';
+      h += '<button class="link" data-a="showhidden">' + (S.showHidden ? 'Cacher les appareils masqués' : 'Voir les appareils masqués (' + hiddenList.length + ')') + '</button>';
     }
     return h;
   }
@@ -719,6 +726,8 @@
       if (!d.me && !d.excluded) h += d.blocked ? act('internet-on', 'globe', 'Rendre internet', C.vert) : act('internet-off', 'block', 'Couper internet');
       if (!d.me) h += d.excluded ? act('allow', 'wifi', 'Autoriser de nouveau sur le Wi-Fi', C.vert) : act('ask-exclude', 'block', 'Exclure du Wi-Fi', C.rouge);
       h += act('ask-rename', 'edit', 'Renommer');
+      if (isHidden(d)) h += act('unhide', 'check', 'Afficher de nouveau dans la liste');
+      else if (!d.me && !d.online && store.get('del_refused', false)) h += act('hide', 'trash', 'Masquer dans MaBox');
       if (!d.me) h += act('ask-delete', 'trash', 'Supprimer', C.rouge);
       h += '</div><button class="btn ghost" data-m="close">Fermer</button>';
     } else if (m.type === 'exclude') {
@@ -740,6 +749,14 @@
         '<textarea readonly style="height:230px;font:14px/1.5 \"MB Manrope\",system-ui,sans-serif">' + esc(m.text) + '</textarea>' +
         (S.native ? '<button class="btn" data-m="share-report">' + svg('share', 20) + 'Partager le rapport</button>' : '<button class="btn" data-m="copy">Copier le rapport</button>') +
         '<button class="btn ghost" data-m="csv">Télécharger le tableau détaillé (CSV)</button><button class="btn ghost" data-m="close">Fermer</button>';
+    } else if (m.type === 'cantdelete') {
+      h += '<div class="mt">Ta box refuse de supprimer ' + esc(devName(d)) + '</div><div class="lead" style="margin-top:10px">' +
+        (m.some ? m.some + ' entrée(s) supprimée(s), mais pas toutes. ' : '') +
+        'Ta Flybox ne laisse pas toujours retirer un appareil de sa liste : sa propre page ne propose pas non plus de le faire. ' +
+        'Tu peux le masquer dans MaBox' + (d.excluded || (d.online === false) ? '.' : ', ou l\'exclure du Wi-Fi pour qu\'il ne se connecte plus.') + '</div>' +
+        '<button class="btn" data-m="hide">Masquer dans MaBox</button>' +
+        (!d.excluded && d.online ? '<button class="btn ghost" data-m="ask-exclude">Exclure du Wi-Fi</button>' : '') +
+        '<button class="btn ghost" data-m="close">Fermer</button>';
     } else if (m.type === 'guestconfirm') {
       var T = { on: ['Allumer le Wi-Fi invité ?', 'Allumer'], off: ['Éteindre le Wi-Fi invité ?', 'Éteindre'], newpass: ['Changer le mot de passe ?', 'Changer'] }[m.act];
       h += '<div class="mt">' + T[0] + '</div><div class="lead" style="margin-top:10px">Le Wi-Fi de la box va redémarrer pendant 20 à 30 secondes : ton téléphone et tes appareils se déconnectent, puis se reconnectent tout seuls.' +

@@ -360,6 +360,7 @@
       return;
     }
     if (k === 'showpast') { S.showPast = !S.showPast; render(); return; }
+    if (k === 'showhidden') { S.showHidden = !S.showHidden; render(); return; }
     if (S.scan.running && /^(speed|home|auto|reboot|reconnect|guest-on|guest-off|guest-newpass|guest-rename|game)$/.test(k)) {
       toast("Attends la fin de la recherche d'antenne (quelques minutes).");
       return;
@@ -448,6 +449,14 @@
       else if (m.act === 'newpass') guestConfigure(S.guest.ssid, newGuestPass(), 'Nouveau mot de passe…');
       return;
     }
+    if (a === 'hide' || a === 'unhide') {
+      var macs = (m.left || m.d.group || [m.d]).map(function (x) { return x.mac; });
+      var hid = store.get('hidden', []).filter(function (x) { return macs.indexOf(x) < 0; });
+      if (a === 'hide') hid = hid.concat(macs);
+      store.set('hidden', hid); S.modal = null; render();
+      toast(a === 'hide' ? devName(m.d) + ' est masqué dans MaBox.' : devName(m.d) + ' est de nouveau affiché.');
+      return;
+    }
     if (a === 'do-forget') { nat('forgetCredentials'); render(); toast('Mot de passe oublié sur ce téléphone.'); return; }
     if (a === 'do-histclear') { HIST.clear(); render(); toast('Historique effacé.'); return; }
     if (a === 'do-reboot') { await busy('Redémarrage…', async function () { quiet(240000); await FB.reboot(); toast('La box redémarre. Elle revient dans 1 à 2 minutes.'); }); return; }
@@ -460,15 +469,21 @@
       else if (a === 'allow') { r = await FB.setExcluded(d, false); toast(r.ok ? d.name + ' peut de nouveau se connecter.' : r.msg); }
       else if (a === 'do-exclude') { r = await FB.setExcluded(d, true); toast(r.ok ? d.name + ' est exclu du Wi-Fi.' : r.msg); }
       else if (a === 'do-delete') {
-        if (d.group && d.group.length > 1) {
-          var n = 0;
-          for (var gi = 0; gi < d.group.length; gi++) { if (await FB.remove(d.group[gi])) n++; if (isPick(d.group[gi].mac)) togglePick(d.group[gi]); }
-          toast(n === d.group.length ? devName(d) + ' est supprimé (' + n + ' entrées).' : n + ' entrée(s) sur ' + d.group.length + ' supprimée(s).');
-        } else {
-          if (d.online && !d.excluded) { r = await FB.setExcluded(d, true); if (!r.ok) { toast(r.msg); return; } await sleep(3000); }
-          ok = await FB.remove(d);
-          if (ok && isPick(d.mac)) togglePick(d);
-          toast(ok ? devName(d) + ' est supprimé.' : 'La box a refusé la suppression.');
+        var targets = d.group && d.group.length > 1 ? d.group : [d], n = 0, left = [];
+        if (d.online && !d.excluded) {
+          // La box ne supprime que les appareils hors ligne : on l'exclut d'abord, puis on attend qu'il parte.
+          r = await FB.setExcluded(d, true); if (!r.ok) { toast(r.msg); return; }
+          S.busy = 'Attente de la déconnexion de ' + devName(d) + '…'; render();
+          await FB.waitOffline(d.mac, 24);
+        }
+        for (var gi = 0; gi < targets.length; gi++) {
+          if (await FB.remove(targets[gi])) { n++; if (isPick(targets[gi].mac)) togglePick(targets[gi]); }
+          else left.push(targets[gi]);
+        }
+        if (!left.length) toast(devName(d) + ' est supprimé' + (targets.length > 1 ? ' (' + n + ' entrées).' : '.'));
+        else {
+          store.set('del_refused', true);
+          S.modal = { type: 'cantdelete', d: d, left: left, some: n };
         }
       }
       await refreshDevices();

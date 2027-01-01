@@ -388,7 +388,7 @@
         var st = (await FB.single('station_list')).station_list || [];
         st.forEach(function (o) {
           var mac = String(o.mac_addr || '').toLowerCase(); if (!mac) return;
-          online[mac] = { name: o.hostname || mac, mac: mac, ip: o.ip_addr || '', online: true, wired: String(o.dev_type).toLowerCase() !== 'wifi' };
+          online[mac] = { name: o.hostname || mac, mac: mac, raw: String(o.mac_addr), ip: o.ip_addr || '', online: true, wired: String(o.dev_type).toLowerCase() !== 'wifi' };
           all[mac] = online[mac];
         });
       } catch (e) {}
@@ -403,7 +403,8 @@
           var mac = String(o.macAddress || '').toLowerCase(); if (!mac) return;
           var k = online[mac];
           all[mac] = {
-            name: o.deviceName || (k && k.name) || mac, mac: mac, ip: (k && k.ip) || o.ip || '',
+            // « raw » : l'adresse exactement comme la box l'écrit (la page officielle la renvoie telle quelle)
+            name: o.deviceName || (k && k.name) || mac, mac: mac, raw: String(o.macAddress), ip: (k && k.ip) || o.ip || '',
             online: !!k || o.isOnline === '1', wired: k ? k.wired : o.type === '1', blocked: o.enable === '0'
           };
         });
@@ -465,7 +466,7 @@
       return ok;
     },
     setInternet: async function (d, allowed) {
-      var j = await FB.post({ goformId: 'ORANGE_SET_DEVICE_SWITCH', macAddress: d.mac, enable: allowed ? '1' : '0', deviceName: '' });
+      var j = await FB.post({ goformId: 'ORANGE_SET_DEVICE_SWITCH', macAddress: d.raw || d.mac, enable: allowed ? '1' : '0', deviceName: '' });
       return j.result === 'success';
     },
     setExcluded: async function (d, excluded) {
@@ -480,9 +481,42 @@
       var ok = excluded ? now.indexOf(m) >= 0 : now.indexOf(m) < 0;
       return { ok: ok, msg: ok ? '' : 'La box a refusé ce réglage.' };
     },
-    remove: async function (d) { return (await FB.post({ goformId: 'ORANGE_DEL_DEVICE', macAddress: d.mac })).result === 'success'; },
+    // La box ne supprime que les appareils hors ligne (fonction « supprimer un appareil hors ligne »
+    // de sa page). On essaie l'adresse telle que la box l'écrit, puis en majuscules, puis en minuscules,
+    // et on vérifie dans la liste.
+    remove: async function (d) {
+      var tries = [d.raw, d.mac.toUpperCase(), d.mac].filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+      for (var i = 0; i < tries.length; i++) {
+        var j = {};
+        try { j = await FB.post({ goformId: 'ORANGE_DEL_DEVICE', macAddress: tries[i] }); } catch (e) {}
+        if (j.result === 'success' && !(await FB.inList(d.mac))) return true;
+      }
+      return !(await FB.inList(d.mac));
+    },
+    inList: async function (mac) {
+      try {
+        var dl = (await FB.single('deviceList_manage')).deviceList_manage;
+        if (!Array.isArray(dl)) return true; // réponse illisible : on ne conclut pas
+        return dl.some(function (o) { return String(o.macAddress || '').toLowerCase() === mac; });
+      } catch (e) { return true; }
+    },
+    // Attend que l'appareil n'apparaisse plus connecté (après l'avoir exclu du Wi-Fi)
+    waitOffline: async function (mac, secs) {
+      for (var t = 0; t < secs; t += 2) {
+        try {
+          var st = (await FB.single('station_list')).station_list || [];
+          var dl = (await FB.single('deviceList_manage')).deviceList_manage || [];
+          var on = st.some(function (o) { return String(o.mac_addr || '').toLowerCase() === mac; });
+          var e = dl.filter(function (o) { return String(o.macAddress || '').toLowerCase() === mac; })[0];
+          if (!on && (!e || e.isOnline !== '1')) return true;
+        } catch (e2) {}
+        await sleep(2000);
+      }
+      return false;
+    },
     rename: async function (d, name) {
-      var j = await FB.post({ goformId: 'EDIT_HOSTNAME', mac: d.mac, hostname: name });
+      // La page officielle envoie l'adresse en majuscules pour renommer
+      var j = await FB.post({ goformId: 'EDIT_HOSTNAME', mac: d.mac.toUpperCase(), hostname: name });
       return j.result === 'success' || String(j.result) === '0';
     },
     reboot: async function () { try { await FB.post({ goformId: 'REBOOT_DEVICE' }); } catch (e) {} return true; },
