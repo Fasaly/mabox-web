@@ -365,7 +365,14 @@
       return;
     }
     if (k === 'pickgame') { var d = findDev(v); if (d) await pick(d, false); return; }
-    if (k === 'dev') { var dd = findDev(v); if (dd) { S.modal = { type: 'dev', d: dd }; render(); } return; }
+    if (k === 'dev') {
+      var dd = findDev(v); if (!dd) return;
+      if (!dd.online && !dd.excluded && !unnamed(dd)) {
+        var grp = S.devices.filter(function (x) { return !x.online && !x.excluded && !x.me && devName(x).toLowerCase() === devName(dd).toLowerCase(); });
+        if (grp.length > 1) dd = Object.assign({}, dd, { group: grp });
+      }
+      S.modal = { type: 'dev', d: dd }; render(); return;
+    }
     if (k === 'guestdur') { S.guestDur = parseInt(v, 10); setPref('guest_dur', S.guestDur); render(); return; }
     if (k === 'guest-on') { guestOn(); return; }
     if (k === 'guest-off') { guestOff(false); return; }
@@ -410,10 +417,16 @@
       else if (a === 'allow') { r = await FB.setExcluded(d, false); toast(r.ok ? d.name + ' peut de nouveau se connecter.' : r.msg); }
       else if (a === 'do-exclude') { r = await FB.setExcluded(d, true); toast(r.ok ? d.name + ' est exclu du Wi-Fi.' : r.msg); }
       else if (a === 'do-delete') {
-        if (d.online && !d.excluded) { r = await FB.setExcluded(d, true); if (!r.ok) { toast(r.msg); return; } await sleep(3000); }
-        ok = await FB.remove(d);
-        if (ok && isPick(d.mac)) togglePick(d);
-        toast(ok ? d.name + ' est supprimé.' : 'La box a refusé la suppression.');
+        if (d.group && d.group.length > 1) {
+          var n = 0;
+          for (var gi = 0; gi < d.group.length; gi++) { if (await FB.remove(d.group[gi])) n++; if (isPick(d.group[gi].mac)) togglePick(d.group[gi]); }
+          toast(n === d.group.length ? devName(d) + ' est supprimé (' + n + ' entrées).' : n + ' entrée(s) sur ' + d.group.length + ' supprimée(s).');
+        } else {
+          if (d.online && !d.excluded) { r = await FB.setExcluded(d, true); if (!r.ok) { toast(r.msg); return; } await sleep(3000); }
+          ok = await FB.remove(d);
+          if (ok && isPick(d.mac)) togglePick(d);
+          toast(ok ? devName(d) + ' est supprimé.' : 'La box a refusé la suppression.');
+        }
       }
       await refreshDevices();
     });

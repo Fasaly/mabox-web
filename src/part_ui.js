@@ -25,6 +25,17 @@
     if (!S.lock.active) return 'auto';
     return S.lock.bands && S.lock.bands.length === 1 && S.lock.bands[0] === S.homeBand ? 'home' : 'other';
   }
+  // Un même téléphone peut laisser plusieurs entrées (adresse Wi-Fi aléatoire) : on les regroupe par nom.
+  function groupPast(list) {
+    var seen = {}, out = [];
+    list.forEach(function (d) {
+      var k = devName(d).toLowerCase();
+      if (unnamed(d)) { out.push(d); return; }
+      if (seen[k]) { seen[k].count++; return; }
+      seen[k] = { d: d, count: 1 }; out.push(seen[k]);
+    });
+    return out.map(function (x) { return x.d ? (x.d.count = x.count, x.d) : x; });
+  }
   function isPick(mac) { return S.game.picks.some(function (p) { return p.mac === mac; }); }
   function pickNames() {
     var n = S.game.picks.map(function (p) { var d = findDev(p.mac); return d ? devName(d) : p.name; });
@@ -342,7 +353,7 @@
   function viewGame() {
     var g = S.game, h = '';
     var known = S.devices.filter(function (d) { return !d.excluded; });
-    var online = known.filter(function (d) { return d.online; }), before = known.filter(function (d) { return !d.online && (isPick(d.mac) || !unnamed(d)); });
+    var online = known.filter(function (d) { return d.online; }), before = groupPast(known.filter(function (d) { return !d.online && (isPick(d.mac) || !unnamed(d)); }));
     var names = pickNames();
     h += '<div class="lead" style="margin-top:14px">Les appareils que tu choisis gardent toute la vitesse. Les autres sont ralentis tant que le mode jeu est actif.</div>';
     h += '<button class="gamebtn' + (g.on ? ' on' : '') + '" data-a="game"' + (g.busy ? ' disabled' : '') + '>' + svg('game', 46, g.on ? C.jeu : C.brume) +
@@ -405,7 +416,8 @@
     function row(d) {
       var col = d.excluded ? C.rouge : d.blocked ? C.or : d.online ? C.vert : C.brume;
       var tags = [];
-      if (d.me) tags.push(['Ce téléphone', C.texte]);
+      if (d.me) tags.push(['Cet appareil', C.texte]);
+      if (d.count > 1) tags.push(['vu ' + d.count + ' fois', C.brume]);
       if (isPick(d.mac)) tags.push(['Jeu', C.jeu]);
       if (d.excluded) tags.push(['Exclu du Wi-Fi', C.rouge]);
       if (d.blocked) tags.push(['Internet coupé', C.or]);
@@ -420,8 +432,8 @@
     h += '<div class="sec">Connectés maintenant, ' + c.length + '</div>' + (c.length ? '<div class="list">' + c.map(row).join('') + '</div>' : '<div class="note">Aucun appareil connecté pour l\'instant.</div>');
     if (x.length) h += '<div class="sec">Exclus du Wi-Fi, ' + x.length + '</div><div class="list">' + x.map(row).join('') + '</div>';
     if (p.length) {
-      var named = p.filter(function (d) { return !unnamed(d); }), anon = p.filter(unnamed);
-      h += '<div class="sec">Déjà venus, ' + p.length + '</div>';
+      var named = groupPast(p.filter(function (d) { return !unnamed(d); })), anon = p.filter(unnamed);
+      h += '<div class="sec">Déjà venus, ' + (named.length + anon.length) + '</div>';
       if (named.length) h += '<div class="list">' + named.map(row).join('') + '</div>';
       if (anon.length) {
         if (S.showPast) h += '<div class="list" style="margin-top:10px">' + anon.map(row).join('') + '</div>';
@@ -676,7 +688,8 @@
     if (m.type === 'dev') {
       var lim = FB.isLimited(d), isGame = isPick(d.mac);
       h += '<div class="mt">' + esc(devName(d)) + '</div><div style="color:' + C.brume + ';font-size:14px;margin-top:6px">' + (d.online ? 'Connecté' : 'Pas connecté') + (d.online && d.ip ? ', ' + esc(d.ip) : '') + '<br>' + esc(d.mac.toUpperCase()) + '</div>';
-      if (d.me) h += '<div class="note" style="margin:12px 0 0">C\'est le téléphone que tu utilises : MaBox ne le bloque jamais.</div>';
+      if (d.me) h += '<div class="note" style="margin:12px 0 0">C\'est l\'appareil que tu utilises : MaBox ne le bloque jamais.</div>';
+      if (d.group && d.group.length > 1) h += '<div class="note" style="margin:12px 0 0">Cet appareil a laissé ' + d.group.length + ' entrées (il change d\'adresse Wi-Fi). « Supprimer » les efface toutes.</div>';
       h += '<div style="margin-top:8px">';
       if (!d.excluded) h += isGame ? act('game', 'game', 'Retirer du mode jeu', C.jeu) : act('game', 'game', 'Mode jeu sur cet appareil', C.jeu);
       if (d.online && !isGame && !d.excluded) h += act(lim ? 'unlimit' : 'limit', 'slow', lim ? 'Rendre toute la vitesse' : 'Ralentir');
@@ -690,7 +703,8 @@
         '<button class="btn danger" data-m="do-exclude">Exclure du Wi-Fi</button><button class="btn ghost" data-m="close">Annuler</button>';
     } else if (m.type === 'delete') {
       h += '<div class="mt">Supprimer ' + esc(d.name) + ' ?</div><div class="lead" style="margin-top:10px">' +
-        (d.online && !d.excluded ? 'Il est connecté : il sera d\'abord exclu du Wi-Fi, sinon il reviendrait aussitôt, puis retiré de la liste.' : 'Il sera retiré de la liste des appareils de la box.') + '</div>' +
+        (d.online && !d.excluded ? 'Il est connecté : il sera d\'abord exclu du Wi-Fi, sinon il reviendrait aussitôt, puis retiré de la liste.'
+          : d.group && d.group.length > 1 ? 'Ses ' + d.group.length + ' entrées seront retirées de la liste des appareils de la box.' : 'Il sera retiré de la liste des appareils de la box.') + '</div>' +
         '<button class="btn danger" data-m="do-delete">Supprimer</button><button class="btn ghost" data-m="close">Annuler</button>';
     } else if (m.type === 'rename') {
       h += '<div class="mt">Renommer</div><form data-f="rename"><label>Nouveau nom</label><input name="name" maxlength="32" value="' + esc(d.name) + '">' +
