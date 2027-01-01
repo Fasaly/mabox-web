@@ -62,7 +62,28 @@
     if (!S.driver || S.needLogin || S.guestBusy) return;
     try { S.guest = await FB.guestInfo(); } catch (e) { S.guest = null; }
     S.guestChecked = true;
+    if (resolvePending()) return;
     if (S.guest && !S.guest.on && S.guestUntil) setGuestUntil(0);
+  }
+  // Un réglage du Wi-Fi invité était en cours (le Wi-Fi de la box a redémarré) : est-il en place ?
+  function resolvePending() {
+    var p = S.guestPending;
+    if (!p || !S.guest) return !!p;
+    var g = S.guest;
+    var done = p.action === 'on' ? g.on : p.action === 'off' ? !g.on : (g.ssid === p.ssid && g.pass === p.pass);
+    if (done) {
+      setPending(null);
+      if (p.action === 'off') setGuestUntil(0);
+      toast(p.action === 'on' ? 'Wi-Fi invité allumé.' : p.action === 'off' ? 'Wi-Fi invité éteint.' : 'Wi-Fi invité mis à jour : fais scanner le nouveau code.');
+      return false;
+    }
+    if (Date.now() - p.at > 150000) {
+      setPending(null);
+      if (p.action === 'on') setGuestUntil(0);
+      toast("La box n'a pas pris le réglage du Wi-Fi invité. Réessaie.");
+      return false;
+    }
+    return true;
   }
 
   async function runScan() {
@@ -194,6 +215,11 @@
     S.needLogin = true;
     S.loginMsg = 'Le Wi-Fi de la box a redémarré et elle t\'a déconnecté. Reconnecte-toi : MaBox vérifiera le Wi-Fi invité.';
   }
+  // Réglage en cours, gardé en mémoire : si le téléphone perd la box (redémarrage du Wi-Fi),
+  // MaBox rouverte affiche le QR code et termine la vérification.
+  function setPending(p) { S.guestPending = p; store.set('guest_pending', p); }
+  function getPending() { var p = store.get('guest_pending', null); return p && Date.now() - p.at < 15 * 60000 ? p : null; }
+  function notVerified() { toast("Ton téléphone se reconnecte à la box : je vérifierai dès que possible."); }
   async function guestRun(label, fn) {
     if (S.guestBusy) return;
     S.guestBusy = label; quiet(90000); render();
@@ -204,27 +230,45 @@
     await guestRun('Allumage du Wi-Fi invité…', async function () {
       var g = S.guest || await FB.guestInfo();
       if (!g) { toast('Cette box ne propose pas de Wi-Fi invité.'); return; }
-      if (!FB.guestSecure(g)) {
-        g = await FB.guestConfig(g, g.ssid || 'MaBox-Invites', newGuestPass(), relogin);
-        if (g === 'logout') { loggedOutDuringWifi(); return; }
-        if (!g) { toast("La box n'a pas accepté le mot de passe du Wi-Fi invité."); return; }
+      var secure = FB.guestSecure(g), ssid = g.ssid || 'MaBox-Invites', pass = secure ? g.pass : newGuestPass();
+      // Le QR code est connu avant même d'allumer : on l'affiche tout de suite et on le garde.
+      setPending({ action: 'on', ssid: ssid, pass: pass, hidden: g.hideRaw === '1', at: Date.now() });
+      setGuestUntil(S.guestDur ? Date.now() + S.guestDur : 0);
+      render();
+      if (!secure) {
+        g = await FB.guestConfig(g, ssid, pass, relogin);
+        if (g === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
+        if (!g) { notVerified(); return; }
       }
       var r = await FB.guestSwitch(true, relogin);
-      // Si la box nous a déconnectés, l'ordre est sans doute passé : on garde la minuterie.
-      if (r === 'logout') { setGuestUntil(S.guestDur ? Date.now() + S.guestDur : 0); S.guest = null; loggedOutDuringWifi(); return; }
-      if (!r) { toast("La box n'a pas allumé le Wi-Fi invité. Réessaie."); return; }
-      S.guest = r; setGuestUntil(S.guestDur ? Date.now() + S.guestDur : 0);
+      if (r === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
+      if (!r) { notVerified(); return; }
+      S.guest = r; setPending(null);
       toast('Wi-Fi invité allumé.');
     });
   }
   async function guestOff(auto) {
     await guestRun('Extinction du Wi-Fi invité…', async function () {
+      setPending({ action: 'off', at: Date.now() });
       var r = await FB.guestSwitch(false, relogin);
-      // Déconnectés : on garde la minuterie, MaBox revérifiera après la reconnexion.
+      // Déconnectés : MaBox revérifiera après la reconnexion (et la minuterie reste en filet).
       if (r === 'logout') { S.guest = null; if (!S.guestUntil) setGuestUntil(Date.now()); loggedOutDuringWifi(); return; }
-      if (!r) { toast("La box n'a pas éteint le Wi-Fi invité. Réessaie."); return; }
-      S.guest = r; setGuestUntil(0);
+      if (!r) { if (!S.guestUntil) setGuestUntil(Date.now()); notVerified(); return; }
+      S.guest = r; setPending(null); setGuestUntil(0);
       toast(auto ? 'Wi-Fi invité éteint : le temps est écoulé.' : 'Wi-Fi invité éteint.');
+    });
+  }
+  // Nouveau nom ou nouveau mot de passe (le Wi-Fi de la box redémarre aussi)
+  async function guestConfigure(ssid, pass, label) {
+    var g = S.guest; if (!g) return;
+    await guestRun(label, async function () {
+      setPending({ action: 'config', ssid: ssid, pass: pass, hidden: g.hideRaw === '1', at: Date.now() });
+      render();
+      var r = await FB.guestConfig(g, ssid, pass, relogin);
+      if (r === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
+      if (!r) { notVerified(); return; }
+      S.guest = r; setPending(null);
+      toast('Wi-Fi invité mis à jour : fais scanner le nouveau code.');
     });
   }
   async function guestTick() {
@@ -374,17 +418,10 @@
       S.modal = { type: 'dev', d: dd }; render(); return;
     }
     if (k === 'guestdur') { S.guestDur = parseInt(v, 10); setPref('guest_dur', S.guestDur); render(); return; }
-    if (k === 'guest-on') { guestOn(); return; }
-    if (k === 'guest-off') { guestOff(false); return; }
+    if (k === 'guest-on') { S.modal = { type: 'guestconfirm', act: 'on' }; render(); return; }
+    if (k === 'guest-off') { S.modal = { type: 'guestconfirm', act: 'off' }; render(); return; }
     if (k === 'guest-more') { var base = S.guestUntil && S.guestUntil > Date.now() ? S.guestUntil : Date.now(); setGuestUntil(base + 30 * 60000); render(); toast("Le Wi-Fi invité s'éteindra à " + hhmm(new Date(S.guestUntil)) + '.'); return; }
-    if (k === 'guest-newpass') {
-      await guestRun('Nouveau mot de passe…', async function () {
-        var r = await FB.guestConfig(S.guest, S.guest.ssid, newGuestPass(), relogin);
-        if (r === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
-        if (r) { S.guest = r; toast('Nouveau mot de passe : fais scanner le nouveau code.'); } else toast('La box a refusé le nouveau mot de passe.');
-      });
-      return;
-    }
+    if (k === 'guest-newpass') { S.modal = { type: 'guestconfirm', act: 'newpass' }; render(); return; }
     if (k === 'guest-rename') { S.modal = { type: 'guestname', name: S.guest ? S.guest.ssid : '' }; render(); }
   }
 
@@ -405,6 +442,12 @@
     if (a === 'ask-rename') { S.modal = { type: 'rename', d: d }; render(); return; }
     S.modal = null;
     if (a === 'game') { await pick(d, true); return; }
+    if (a === 'guest-go') {
+      if (m.act === 'on') guestOn();
+      else if (m.act === 'off') guestOff(false);
+      else if (m.act === 'newpass') guestConfigure(S.guest.ssid, newGuestPass(), 'Nouveau mot de passe…');
+      return;
+    }
     if (a === 'do-forget') { nat('forgetCredentials'); render(); toast('Mot de passe oublié sur ce téléphone.'); return; }
     if (a === 'do-histclear') { HIST.clear(); render(); toast('Historique effacé.'); return; }
     if (a === 'do-reboot') { await busy('Redémarrage…', async function () { quiet(240000); await FB.reboot(); toast('La box redémarre. Elle revient dans 1 à 2 minutes.'); }); return; }
@@ -448,11 +491,7 @@
       S.modal = null;
       if (!S.guest) { render(); return; }
       if (!nm) { render(); toast('Choisis un nom avec des lettres ou des chiffres.'); return; }
-      await guestRun('Renommage du Wi-Fi invité…', async function () {
-        var r = await FB.guestConfig(S.guest, nm, S.guest.pass, relogin);
-        if (r === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
-        if (r) { S.guest = r; toast('Le Wi-Fi invité s\'appelle maintenant ' + nm + '.'); } else toast('La box a refusé ce nom.');
-      });
+      await guestConfigure(nm, S.guest.pass, 'Renommage du Wi-Fi invité…');
     }
   }
 
@@ -491,7 +530,7 @@
       if (host.style.display !== 'none') {
         if (tick % 4 === 0) await refreshDevices();
         if (tick % 10 === 0) await refreshLock();
-        if (tick % 20 === 0 && S.tab === 'guest') await refreshGuest();
+        if ((S.guestPending && tick % 2 === 0) || (tick % 20 === 0 && S.tab === 'guest')) await refreshGuest();
         if (S.game.on && tick % 3 === 0 && !S.speed.running) S.speed.ping = await Speed.ping();
       }
       if (tick % 5 === 0) { await guestTick(); autoSpeed(); }
@@ -543,6 +582,8 @@
   (async function init() {
     if (S.native) Object.keys(PREF_DEFAULT).concat(['game_on']).forEach(function (k) { nat('setPref', k, String(k === 'game_on' ? S.game.on : pref(k, PREF_DEFAULT[k]))); });
     if (S.native && location.protocol === 'file:') { S.away = true; S.tab = 'history'; S.ready = true; render(); return; }
+    S.guestPending = getPending();
+    if (S.guestPending) S.tab = 'guest';
     var det = await detect();
     S.driver = det.driver; S.fp = det.fp;
     if (S.native && !S.driver) { S.away = true; S.tab = 'history'; S.ready = true; render(); return; }

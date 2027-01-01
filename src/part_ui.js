@@ -10,7 +10,7 @@
     native: !!NATIVE, away: false,
     guest: null, guestDur: pref('guest_dur', 3600000), guestUntil: store.get('guest_until', 0), guestBusy: '',
     histRange: 24, alerts: { offSince: 0, weakSince: 0, buzzed: '' }, quietUntil: 0,
-    guestChecked: false, unreachable: 0, showPast: false, gameSince: store.get('game_since', 0)
+    guestChecked: false, guestPending: null, unreachable: 0, showPast: false, gameSince: store.get('game_since', 0)
   };
   // Ancienne version : un seul appareil de jeu
   if (!S.game.picks) {
@@ -205,6 +205,10 @@
     '.nav button.on{color:' + C.or + '}',
     '.nav button.on svg{filter:drop-shadow(0 0 8px rgba(252,209,22,.45))}',
     '.foot{font-size:12px;color:' + C.brume + ';text-align:center;margin-top:26px;opacity:.7}',
+    /* ordinateur : une colonne centrée, lisible sur grand écran */
+    '@media (min-width:720px){.top,.main{padding-left:calc((100% - 600px) / 2);padding-right:calc((100% - 600px) / 2)}.top{padding-top:22px}' +
+      '.nav{padding-left:calc((100% - 600px) / 2);padding-right:calc((100% - 600px) / 2)}.toast{max-width:480px;margin:0 auto}' +
+      '.li:hover,.act:hover,.levels button:hover,.seg button:not(.on):hover{background:rgba(255,255,255,.03)}.nav button:hover{color:' + C.texte + '}}',
     /* alertes */
     '.alert{border-radius:18px;padding:14px 16px;margin-top:14px;font-size:14px;border:1px solid}',
     '.alert b{display:block;font-size:16px;margin-bottom:2px}',
@@ -302,7 +306,9 @@
     var lockTxt = S.lock ? (S.lock.active ? 'fréquence gardée' : 'choix automatique') : '';
     var r = rateParts(s.down || 0);
     if (S.unreachable >= 2) {
-      return '<div class="alert red" role="alert"><b>Je ne joins plus la box</b>Ton téléphone a peut-être quitté son Wi-Fi, ou la box redémarre. MaBox réessaie toute seule.</div>' +
+      return (S.guestPending || Date.now() < S.quietUntil
+        ? '<div class="alert gold" role="status"><b>Le Wi-Fi de la box redémarre</b>Ton téléphone se reconnecte tout seul, en 20 à 30 secondes. Sinon, choisis le Wi-Fi de ta box dans les réglages du téléphone.</div>'
+        : '<div class="alert red" role="alert"><b>Je ne joins plus la box</b>Ton téléphone a peut-être quitté son Wi-Fi, ou la box redémarre. MaBox réessaie toute seule.</div>') +
         '<div class="hero">' + waves({ stars: 0 }) + '<div class="qword" style="color:' + C.brume + '">…</div><div class="qsub">En attente de la box</div></div>';
     }
     var h = alertBanners() + '<div class="hero">' + waves(s.connected === false ? { stars: 0 } : q) +
@@ -455,9 +461,21 @@
 
   var GUEST_DUR = [[1800000, '30 min'], [3600000, '1 h'], [7200000, '2 h'], [0, 'Sans limite']];
 
+  function guestQrCard(ssid, pass, hidden, cap) {
+    return '<div class="qrcard">' + qrSvg(wifiQrText(ssid, pass, hidden), 216) +
+      '<div class="nm">' + esc(ssid) + '</div><div class="pw">' + esc(pass) + '</div>' +
+      '<div class="cap">' + cap + '</div></div>';
+  }
   function viewGuest() {
-    var g = S.guest, h = backRow() + '<div class="h1">Wi-Fi invité</div>';
-    if (S.guestBusy) return h + '<div class="panel" style="text-align:center"><div class="spin" style="margin:6px auto 14px"></div><b>' + esc(S.guestBusy) + '</b><div class="hint" style="margin:8px 0 0">Le Wi-Fi de la box redémarre : ton téléphone peut se déconnecter quelques secondes.</div></div>';
+    var g = S.guest, p = S.guestPending, h = backRow() + '<div class="h1">Wi-Fi invité</div>';
+    if (p && (S.guestBusy || p)) {
+      var wait = '<div class="timer"><span class="spin" style="width:26px;height:26px;flex:none"></span><span class="tt"><b style="font-size:16px">' +
+        (p.action === 'off' ? 'Extinction en cours' : 'Le Wi-Fi de la box redémarre') + '</b><span>' +
+        'Ton téléphone se déconnecte quelques secondes puis revient tout seul. Je vérifie ensuite que tout est en place.</span></span></div>';
+      if (p.action === 'off') return h + wait;
+      return h + guestQrCard(p.ssid, p.pass, p.hidden, 'Ton ami pourra scanner ce code dès que le Wi-Fi est revenu (20 à 30 secondes).') + wait;
+    }
+    if (S.guestBusy) return h + '<div class="panel" style="text-align:center"><div class="spin" style="margin:6px auto 14px"></div><b>' + esc(S.guestBusy) + '</b></div>';
     if (!g && !S.guestChecked) return h + '<div class="panel" style="text-align:center"><div class="spin" style="margin:6px auto"></div></div>';
     if (!g) return h + '<div class="note">Je n\'arrive pas à lire le Wi-Fi invité de ta box pour l\'instant.</div><button class="btn ghost" data-a="tab:guest">Réessayer</button>';
     if (!g.on) {
@@ -466,13 +484,11 @@
           return '<button class="' + (S.guestDur === o[0] ? 'on' : '') + '" data-a="guestdur:' + o[0] + '"><b>' + o[1] + '</b></button>';
         }).join('') + '</div>' +
         '<button class="btn" style="background:' + C.ciel + ';color:#04121F" data-a="guest-on">' + svg('power', 20) + 'Allumer le Wi-Fi invité</button>' +
-        '<div class="note">À l\'allumage, le Wi-Fi de la box redémarre quelques secondes. Tes appareils se reconnectent seuls.</div>';
+        '<div class="note">À l\'allumage, le Wi-Fi de la box redémarre 20 à 30 secondes : ton téléphone se déconnecte puis revient tout seul. Le QR code s\'affiche tout de suite.</div>';
       return h;
     }
     var left = S.guestUntil ? S.guestUntil - Date.now() : 0;
-    h += '<div class="qrcard">' + qrSvg(wifiQrText(g.ssid, g.pass, g.hideRaw === '1'), 216) +
-      '<div class="nm">' + esc(g.ssid) + '</div><div class="pw">' + esc(g.pass) + '</div>' +
-      '<div class="cap">Ton ami ouvre l\'appareil photo et vise ce code : il est connecté.</div></div>';
+    h += guestQrCard(g.ssid, g.pass, g.hideRaw === '1', 'Ton ami ouvre l\'appareil photo et vise ce code : il est connecté.');
     h += '<div class="timer"><span class="tt"><b>' + (S.guestUntil ? dur(left / 60000) : 'Sans limite') + '</b><span>' +
       (S.guestUntil ? 'avant qu\'il s\'éteigne, à ' + hhmm(new Date(S.guestUntil)) : 'reste allumé jusqu\'à ce que tu l\'éteignes') + '</span></span>' +
       '<button class="chip" data-a="guest-more">' + (S.guestUntil ? svg('plus', 16) + '30 min' : 'Limiter à 30 min') + '</button></div>';
@@ -599,6 +615,8 @@
     '#mabox-login .go:disabled{opacity:.55}',
     '#mabox-login .lnk{color:' + C.brume + ';text-decoration:underline;text-underline-offset:3px;font-weight:600;font-size:15px;padding:12px;margin-top:10px}',
     '#mabox-login .help{display:none;background:' + C.encre + ';border:1px solid ' + C.ligne + ';border-radius:16px;padding:14px 16px;margin-top:8px;font-size:14px;color:' + C.brume + '}',
+    '#mabox-login .gq .card{display:block;background:#fff;color:' + C.nuit + ';border-radius:20px;padding:16px;margin-top:16px;text-align:center}',
+    '#mabox-login .gq svg{display:block;margin:0 auto}#mabox-login .gq b{display:block;font-weight:800;margin-top:8px;word-break:break-all}#mabox-login .gq span{display:block;font-size:13px;color:#4A5370;margin-top:4px}',
     '#mabox-login .help.on{display:block}#mabox-login .help b{color:' + C.texte + '}#mabox-login .help ol{margin:8px 0 0 18px;padding:0}#mabox-login .help li{display:list-item;margin-top:6px}'
   ].join('');
   var FACE = '<svg class="face" width="58" height="58" viewBox="0 0 58 58" fill="none" stroke="' + C.or + '" stroke-width="3" stroke-linecap="round" aria-hidden="true">' +
@@ -618,7 +636,7 @@
       '<form autocomplete="on">' +
       '<label for="mabox-user">Identifiant</label><input id="mabox-user" name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" value="admin">' +
       '<label for="mabox-pass">Mot de passe de la box</label><input id="mabox-pass" name="password" type="password" autocomplete="current-password">' +
-      '<span class="msg" role="alert"></span>' +
+      '<span class="msg" role="alert"></span><div class="gq"></div>' +
       '<button class="go" type="submit">Se connecter</button></form>' +
       (ios ? '<button class="lnk" type="button" data-help>Face ID ne se propose pas ?</button>' +
         '<div class="help"><b>Enregistre le mot de passe une fois :</b><ol>' +
@@ -672,6 +690,11 @@
       if (!loginEl.parentNode) document.documentElement.appendChild(loginEl);
       var m = loginEl.querySelector('.msg');
       if (m && !loginBusy && S.loginMsg && m.textContent !== S.loginMsg) m.textContent = S.loginMsg;
+      var gq = loginEl.querySelector('.gq'), p = S.guestPending, key = p && p.action !== 'off' ? p.ssid + '|' + p.pass : '';
+      if (gq && gq.getAttribute('data-k') !== key) {
+        gq.setAttribute('data-k', key);
+        gq.innerHTML = key ? '<div class="card">' + qrSvg(wifiQrText(p.ssid, p.pass, p.hidden), 170) + '<b>' + esc(p.ssid) + '</b><span>Mot de passe : ' + esc(p.pass) + '</span><span>Ton ami peut déjà scanner ce code.</span></div>' : '';
+      }
     } else if (loginEl && loginEl.parentNode) {
       loginEl.parentNode.removeChild(loginEl);
       loginEl = null;
@@ -717,8 +740,15 @@
         '<textarea readonly style="height:230px;font:14px/1.5 \"MB Manrope\",system-ui,sans-serif">' + esc(m.text) + '</textarea>' +
         (S.native ? '<button class="btn" data-m="share-report">' + svg('share', 20) + 'Partager le rapport</button>' : '<button class="btn" data-m="copy">Copier le rapport</button>') +
         '<button class="btn ghost" data-m="csv">Télécharger le tableau détaillé (CSV)</button><button class="btn ghost" data-m="close">Fermer</button>';
+    } else if (m.type === 'guestconfirm') {
+      var T = { on: ['Allumer le Wi-Fi invité ?', 'Allumer'], off: ['Éteindre le Wi-Fi invité ?', 'Éteindre'], newpass: ['Changer le mot de passe ?', 'Changer'] }[m.act];
+      h += '<div class="mt">' + T[0] + '</div><div class="lead" style="margin-top:10px">Le Wi-Fi de la box va redémarrer pendant 20 à 30 secondes : ton téléphone et tes appareils se déconnectent, puis se reconnectent tout seuls.' +
+        (m.act === 'on' ? ' Le QR code s\'affiche tout de suite.' : m.act === 'off' ? ' Tes invités seront déconnectés.' : ' Les invités actuels devront scanner le nouveau code.') +
+        (S.native ? '' : ' Si MaBox se ferme, touche de nouveau ton favori : elle reprendra où elle en était.') + '</div>' +
+        '<button class="btn" style="' + (m.act === 'off' ? 'background:' + C.rouge + ';color:#fff' : 'background:' + C.ciel + ';color:#04121F') + '" data-m="guest-go">' + T[1] + '</button><button class="btn ghost" data-m="close">Annuler</button>';
     } else if (m.type === 'guestname') {
       h += '<div class="mt">Renommer le Wi-Fi invité</div><form data-f="guestname"><label>Nom du réseau</label><input name="name" maxlength="32" value="' + esc(m.name) + '">' +
+        '<div class="hint" style="margin:10px 2px 0">Le Wi-Fi de la box redémarrera 20 à 30 secondes : ton téléphone se reconnecte tout seul.</div>' +
         '<button class="btn" type="submit">Enregistrer</button></form><button class="btn ghost" data-m="close">Annuler</button>';
     } else if (m.type === 'forget') {
       h += '<div class="mt">Oublier le mot de passe ?</div><div class="lead" style="margin-top:10px">MaBox le supprime de ce téléphone. Tu devras le retaper à la prochaine ouverture.</div>' +

@@ -6,6 +6,8 @@
  */
 (function () {
   'use strict';
+  // Favori touché sur la page d'installation : on confirme simplement qu'il marche.
+  if (/(^|\.)github\.io$/.test(location.hostname) && typeof window.maboxInstalled === 'function') { window.maboxInstalled(); return; }
   if (window.__MABOX__) { window.__MABOX__.show(); return; }
 
   var VERSION = '1.2';
