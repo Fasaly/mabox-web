@@ -31,11 +31,12 @@
     if (!S.driver) return;
     try {
       var st = await S.driver.status();
+      S.unreachable = 0;
       S.status = st;
       if (!st.loggedIn) { S.needLogin = true; await nativeAutoLogin(); return; }
       S.needLogin = false;
       trackAlerts(st); record(st);
-    } catch (e) {}
+    } catch (e) { S.unreachable++; }
   }
   // App Android : le mot de passe enregistré sert à se reconnecter tout seul (jamais en boucle)
   async function nativeAutoLogin() {
@@ -59,13 +60,16 @@
   }
   async function refreshGuest() {
     if (!S.driver || S.needLogin || S.guestBusy) return;
-    try { S.guest = await FB.guestInfo(); } catch (e) {}
+    try { S.guest = await FB.guestInfo(); } catch (e) { S.guest = null; }
+    S.guestChecked = true;
     if (S.guest && !S.guest.on && S.guestUntil) setGuestUntil(0);
   }
 
   async function runScan() {
     var sc = S.scan = { running: true, step: 'Préparation…', progress: 0, results: [], best: null, done: false };
     render();
+    if (!S.lock) await refreshLock();
+    store.set('scan_prev', S.lock ? { active: S.lock.active, bands: S.lock.bands || [] } : { active: false, bands: [] });
     for (var i = 0; i < BANDS.length; i++) {
       sc.step = 'Test ' + (i + 1) + '/' + BANDS.length + ' : fréquence ' + bandLabel(BANDS[i]) + '…';
       sc.progress = i / BANDS.length; render();
@@ -83,6 +87,7 @@
       sc.step = 'Terminé : mode automatique.';
     }
     sc.running = false; sc.done = true; sc.progress = 1; quiet(60000);
+    store.set('scan_prev', null);
     await refreshLock(); await refreshStatus(); render();
   }
 
@@ -114,10 +119,12 @@
 
   async function applyGameLimits() {
     var n = 0;
+    var target = String(Math.max(1, Math.min(10000, Math.floor(S.game.kbps / 8))));
     for (var i = 0; i < S.devices.length; i++) {
       var d = S.devices[i];
       if (!d.online || d.excluded || isPick(d.mac) || !d.ip) continue;
-      if (FB.isLimited(d)) { n++; continue; }
+      // déjà ralenti à la bonne vitesse : rien à faire ; sinon FB.limit remplace la règle
+      if (FB.rules.some(function (r) { return r.ip === d.ip && r.down === target; })) { n++; continue; }
       if (await FB.limit(d, S.game.kbps)) n++;
     }
     return n;
@@ -135,6 +142,7 @@
       for (var i = 0; i < S.devices.length; i++) { var d = S.devices[i]; if (isPick(d.mac) && FB.isLimited(d)) await FB.unlimit(d); }
       var n = await applyGameLimits();
       g.on = true; store.set('game_on', true); setPref('game_on', true);
+      S.gameSince = Date.now(); store.set('game_since', S.gameSince);
       g.busy = false; g.step = ''; render();
       toast(n ? 'Mode jeu activé : ' + n + ' autre(s) appareil(s) ralenti(s).' : 'Mode jeu activé. Aucun autre appareil connecté.');
       S.speed.ping = await Speed.ping(); render();
@@ -142,6 +150,7 @@
       g.busy = true; g.step = 'Retour à la normale…'; render();
       await FB.unlimitAllMine();
       g.on = false; store.set('game_on', false); setPref('game_on', false);
+      S.gameSince = 0; store.set('game_since', 0);
       g.busy = false; g.step = ''; render();
       toast('Mode normal : tout le monde a de nouveau toute la vitesse.');
     }
@@ -160,6 +169,17 @@
       else toast(now ? d.name + ' passe en premier.' : d.name + ' est retiré du mode jeu.');
     } else if (now && activate) await toggleGame();
     else toast(now ? d.name + ' passera en premier en mode jeu.' : d.name + ' est retiré du mode jeu.');
+  }
+
+  // Recherche d'antenne coupée en route (page fermée) : la box est restée sur une fréquence de test.
+  async function resumeScan() {
+    var prev = store.get('scan_prev', null);
+    if (!prev) return;
+    store.set('scan_prev', null);
+    quiet(90000);
+    if (prev.active && prev.bands && prev.bands.length) await FB.setBands('yes', prev.bands);
+    else await FB.setBands('no', BANDS);
+    setTimeout(function () { toast("La recherche d'antenne avait été interrompue : j'ai remis le réglage d'avant."); }, 800);
   }
 
   // ---- Wi-Fi invité
@@ -217,7 +237,7 @@
   // ---- rapport pour Orange
   function speedsIn(hours) { var m = Date.now() - hours * 3600000; return HIST.speeds().filter(function (x) { return x[0] >= m; }); }
   function orangeReport() {
-    var hours = S.histRange, rows = periodRows(hours), known = rows.filter(function (r) { return rowStars(r) != null; });
+    var hours = 168, rows = periodRows(hours), known = rows.filter(function (r) { return rowStars(r) != null; });
     var sp = speedsIn(hours), outs = outages(rows), hard = hardHours(byHour(rows)), st = S.status || {}, L = [];
     var first = rows.length ? new Date(rows[0][H_T] * SLOT) : new Date(Date.now() - hours * 3600000);
     L.push('Rapport de connexion de ma Flybox 4G Orange');
@@ -256,7 +276,7 @@
     return L.join('\n');
   }
   function historyCsv() {
-    var hours = S.histRange, lines = ['Date;Heure;Internet;Qualité;SINR (dB);RSRP (dBm);Bande;Antenne'];
+    var hours = 168, lines = ['Date;Heure;Internet;Qualité;SINR (dB);RSRP (dBm);Bande;Antenne'];
     periodRows(hours).forEach(function (r) {
       var d = new Date(r[H_T] * SLOT), stv = rowStars(r);
       lines.push([p2(d.getDate()) + '/' + p2(d.getMonth() + 1) + '/' + d.getFullYear(), hhmm(d), r[H_ON] >= 50 ? 'oui' : 'non',
@@ -293,6 +313,11 @@
       render();
       if (v === 'devices' || v === 'game') { await refreshDevices(); render(); }
       if (v === 'guest') { await refreshGuest(); render(); }
+      return;
+    }
+    if (k === 'showpast') { S.showPast = !S.showPast; render(); return; }
+    if (S.scan.running && /^(speed|home|auto|reboot|reconnect|guest-on|guest-off|guest-newpass|guest-rename|game)$/.test(k)) {
+      toast("Attends la fin de la recherche d'antenne (quelques minutes).");
       return;
     }
     if (k === 'speed') { runSpeed(); return; }
@@ -334,7 +359,11 @@
     }
     if (k === 'homeband') { S.homeBand = parseInt(v, 10); store.set('home_band', S.homeBand); render(); return; }
     if (k === 'game') { toggleGame(); return; }
-    if (k === 'kbps') { S.game.kbps = parseInt(v, 10); store.set('game_kbps', S.game.kbps); render(); return; }
+    if (k === 'kbps') {
+      S.game.kbps = parseInt(v, 10); store.set('game_kbps', S.game.kbps); render();
+      if (S.game.on) await busy('Nouvelle vitesse pour les autres…', async function () { await refreshDevices(); await applyGameLimits(); });
+      return;
+    }
     if (k === 'pickgame') { var d = findDev(v); if (d) await pick(d, false); return; }
     if (k === 'dev') { var dd = findDev(v); if (dd) { S.modal = { type: 'dev', d: dd }; render(); } return; }
     if (k === 'guestdur') { S.guestDur = parseInt(v, 10); setPref('guest_dur', S.guestDur); render(); return; }
@@ -392,18 +421,7 @@
 
   async function onSubmit(form) {
     var f = form.getAttribute('data-f');
-    if (f === 'login') {
-      var u = form.querySelector('[name=username]').value.trim(), pw = form.querySelector('[name=password]').value;
-      if (!pw) { S.loginMsg = 'Entre le mot de passe de la box.'; render(); return; }
-      await busy('Connexion…', async function () {
-        var r = await FB.login(u, pw);
-        if (r.ok) {
-          S.needLogin = false; S.loginMsg = ''; S.autoFailed = false;
-          nat('saveCredentials', u, pw);
-          await refreshStatus(); await refreshLock(); await refreshDevices(); await refreshGuest();
-        } else S.loginMsg = r.msg;
-      });
-    } else if (f === 'rename') {
+    if (f === 'rename') {
       var m = S.modal, name = form.querySelector('[name=name]').value.trim();
       S.modal = null;
       if (!name) { render(); return; }
@@ -413,9 +431,10 @@
         await refreshDevices();
       });
     } else if (f === 'guestname') {
-      var nm = form.querySelector('[name=name]').value.trim();
+      var raw = form.querySelector('[name=name]').value, nm = cleanSsid(raw);
       S.modal = null;
-      if (!nm || !S.guest) { render(); return; }
+      if (!S.guest) { render(); return; }
+      if (!nm) { render(); toast('Choisis un nom avec des lettres ou des chiffres.'); return; }
       await guestRun('Renommage du Wi-Fi invité…', async function () {
         var r = await FB.guestConfig(S.guest, nm, S.guest.pass, relogin);
         if (r === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
@@ -516,7 +535,7 @@
     if (S.native && !S.driver) { S.away = true; S.tab = 'history'; S.ready = true; render(); return; }
     if (S.driver) {
       await refreshStatus();
-      if (!S.needLogin) { await refreshLock(); await refreshDevices(); await refreshGuest(); }
+      if (!S.needLogin) { await resumeScan(); await refreshLock(); await refreshDevices(); await refreshGuest(); }
     }
     S.ready = true; render();
     startPoll();

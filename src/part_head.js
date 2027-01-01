@@ -8,7 +8,7 @@
   'use strict';
   if (window.__MABOX__) { window.__MABOX__.show(); return; }
 
-  var VERSION = '1.1';
+  var VERSION = '1.2';
   var RULE_TAG = 'MaBox';
 
   // ------------------------------------------------------------------ outils
@@ -61,9 +61,13 @@
   // Dans l'app Android, window.MaBoxNative existe : identifiants chiffrés, historique
   // partagé avec la surveillance en arrière-plan, partage, notifications.
   var NATIVE = (function () { try { return window.MaBoxNative || null; } catch (e) { return null; } })();
-  function nat(name) {
+  function nat(name, a, b) {
     if (!NATIVE || typeof NATIVE[name] !== 'function') return undefined;
-    try { return NATIVE[name].apply(NATIVE, [].slice.call(arguments, 1)); } catch (e) { return undefined; }
+    try {
+      // Appel direct (les méthodes Java du pont Android n'aiment pas toujours .apply)
+      var n = arguments.length - 1;
+      return n === 0 ? NATIVE[name]() : n === 1 ? NATIVE[name](a) : NATIVE[name](a, b);
+    } catch (e) { return undefined; }
   }
   function pref(k, d) {
     var v = nat('getPref', k);
@@ -235,25 +239,29 @@
       t.sort(function (a, b) { return a - b; });
       return Math.round(t[0]); // le meilleur essai (sans le temps d'ouverture de la connexion)
     },
-    download: async function (onLive, maxMs, maxBytes) {
-      var start = performance.now(), end = start + (maxMs || 8000), total = 0, cap = maxBytes || 1e12;
-      while (performance.now() < end && total < cap) {
-        try {
-          var r = await fetch('https://speed.cloudflare.com/__down?bytes=' + Math.min(25000000, Math.max(100000, cap - total)) + '&r=' + Math.random(), { cache: 'no-store', mode: 'cors' });
-          if (!r.body || !r.body.getReader) { var buf = await r.arrayBuffer(); total += buf.byteLength; }
-          else {
+    download: async function (onLive, maxMs, maxBytes, streams) {
+      var start = performance.now(), end = start + (maxMs || 8000), total = 0, cap = maxBytes || 1e12, failed = 0;
+      async function one() {
+        while (performance.now() < end && total < cap) {
+          try {
+            var want = Math.min(25000000, Math.max(100000, cap - total));
+            var r = await fetch('https://speed.cloudflare.com/__down?bytes=' + want + '&r=' + Math.random(), { cache: 'no-store', mode: 'cors' });
+            if (!r.body || !r.body.getReader) { var buf = await r.arrayBuffer(); total += buf.byteLength; continue; }
             var rd = r.body.getReader();
             while (performance.now() < end && total < cap) {
               var x = await rd.read();
               if (x.done) break;
               total += x.value.length;
               var s = (performance.now() - start) / 1000;
-              if (s > 0.3 && onLive) onLive(total * 8 / s / 1e6);
+              if (s > 0.4 && onLive) onLive(total * 8 / s / 1e6);
             }
             try { rd.cancel(); } catch (e) {}
-          }
-        } catch (e) { break; }
+          } catch (e) { failed++; return; }
+        }
       }
+      var jobs = [];
+      for (var i = 0; i < (streams || 3); i++) jobs.push(one());
+      await Promise.all(jobs);
       var secs = (performance.now() - start) / 1000;
       return secs > 0 ? total * 8 / secs / 1e6 : 0;
     }
@@ -533,9 +541,15 @@
     for (var i = 0; i < 10; i++) s += a.charAt(r[i] % a.length);
     return s;
   }
-  function wifiQrText(ssid, pass) {
+  function wifiQrText(ssid, pass, hidden) {
     function e(x) { return String(x).replace(/([\\;,:"])/g, '\\$1'); }
-    return 'WIFI:T:WPA;S:' + e(ssid) + ';P:' + e(pass) + ';;';
+    return 'WIFI:T:WPA;S:' + e(ssid) + ';P:' + e(pass) + ';' + (hidden ? 'H:true;' : '') + ';';
+  }
+  // Nom de réseau accepté par la box : lettres sans accents, chiffres, espace, - _ . ; 32 caractères au plus
+  function cleanSsid(s) {
+    s = String(s || '');
+    try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
+    return s.replace(/[^A-Za-z0-9 _.-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 32);
   }
 
   // --------------------------------------------------- détection du modèle

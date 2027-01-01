@@ -9,7 +9,8 @@
     modal: null, toast: '',
     native: !!NATIVE, away: false,
     guest: null, guestDur: pref('guest_dur', 3600000), guestUntil: store.get('guest_until', 0), guestBusy: '',
-    histRange: 24, alerts: { offSince: 0, weakSince: 0, buzzed: '' }, quietUntil: 0
+    histRange: 24, alerts: { offSince: 0, weakSince: 0, buzzed: '' }, quietUntil: 0,
+    guestChecked: false, unreachable: 0, showPast: false, gameSince: store.get('game_since', 0)
   };
   // Ancienne version : un seul appareil de jeu
   if (!S.game.picks) {
@@ -18,6 +19,12 @@
   }
   function unnamed(d) { return !d.name || d.name.toLowerCase() === d.mac || /^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(d.name); }
   function devName(d) { return unnamed(d) ? 'Appareil sans nom' : d.name; }
+  // Réglage d'antenne : 'home' (fréquence Maison), 'auto' (la box choisit), 'other' (autre fréquence gardée)
+  function lockMode() {
+    if (!S.lock) return '';
+    if (!S.lock.active) return 'auto';
+    return S.lock.bands && S.lock.bands.length === 1 && S.lock.bands[0] === S.homeBand ? 'home' : 'other';
+  }
   function isPick(mac) { return S.game.picks.some(function (p) { return p.mac === mac; }); }
   function pickNames() {
     var n = S.game.picks.map(function (p) { var d = findDev(p.mac); return d ? devName(d) : p.name; });
@@ -41,6 +48,8 @@
 
   var host = document.createElement('div');
   host.id = 'mabox-root';
+  // Les touches tapées dans MaBox ne doivent pas déclencher les raccourcis de la page de la box
+  ['keydown', 'keyup', 'keypress'].forEach(function (t) { host.addEventListener(t, function (e) { e.stopPropagation(); }); });
   var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
   document.documentElement.appendChild(host);
 
@@ -113,7 +122,6 @@
     '.waves b:after{content:"";position:absolute;left:12px;top:12px;width:6px;height:6px;border-radius:50%;background:var(--q);box-shadow:10px 0 0 var(--q)}',
     '@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}',
     '.waves span.on{animation:pulse 2.4s ease-in-out infinite}',
-    '.waves span.on:nth-child(2){animation-delay:.3s}.waves span.on:nth-child(3){animation-delay:.6s}.waves span.on:nth-child(4){animation-delay:.9s}',
     '@media (prefers-reduced-motion:reduce){.waves span.on{animation:none}}',
     '.qword{font:800 48px/1 "MB Unbounded",system-ui,sans-serif;letter-spacing:-1.5px;margin-top:14px}',
     '.qsub{color:' + C.brume + ';font-size:15px;margin-top:10px}',
@@ -237,9 +245,10 @@
 
   function waves(q) {
     var col = qColor(q.stars), h = '';
+    var phase = -(Date.now() % 2400);
     for (var i = 1; i <= 4; i++) {
       var size = 34 + i * 38;
-      h += '<span class="' + (i <= q.stars ? 'on' : 'off') + '" style="width:' + size + 'px;height:' + size + 'px;margin-bottom:' + (-size / 2) + 'px"></span>';
+      h += '<span class="' + (i <= q.stars ? 'on' : 'off') + '" style="width:' + size + 'px;height:' + size + 'px;margin-bottom:' + (-size / 2) + 'px;animation-delay:' + (phase + (i - 1) * 300) + 'ms"></span>';
     }
     return '<div class="waves" style="--q:' + col + '">' + h + '<b></b></div>';
   }
@@ -281,13 +290,17 @@
     var where = s.antenna ? 'Antenne <strong>' + esc(s.antenna) + '</strong> sur <strong>' + bandLabel(s.band) + '</strong>' : 'Lecture du signal…';
     var lockTxt = S.lock ? (S.lock.active ? 'fréquence gardée' : 'choix automatique') : '';
     var r = rateParts(s.down || 0);
+    if (S.unreachable >= 2) {
+      return '<div class="alert red" role="alert"><b>Je ne joins plus la box</b>Ton téléphone a peut-être quitté son Wi-Fi, ou la box redémarre. MaBox réessaie toute seule.</div>' +
+        '<div class="hero">' + waves({ stars: 0 }) + '<div class="qword" style="color:' + C.brume + '">…</div><div class="qsub">En attente de la box</div></div>';
+    }
     var h = alertBanners() + '<div class="hero">' + waves(s.connected === false ? { stars: 0 } : q) +
       '<div class="qword" style="color:' + (s.connected === false ? C.rouge : col) + '">' + (s.connected === false ? 'Coupé' : q.label) + '</div>' +
       '<div class="qsub">' + where + (lockTxt ? '<br>' + lockTxt : '') + '</div></div>' +
       '<div class="strip"><div><b>' + r[0] + '</b><span>' + r[1] + ' maintenant</span></div>' +
       '<div><b>' + (s.devices || 0) + '</b><span>appareil' + ((s.devices || 0) > 1 ? 's' : '') + '</span></div>' +
       '<div><b>' + (s.month ? fmtBytes(s.month).replace('.', ',') : '—') + '</b><span>ce mois-ci</span></div></div>';
-    if (S.game.on) h += '<div class="banner">' + svg('game', 22, C.jeu) + '<div><b>Mode jeu actif</b><br>Priorité à ' + esc(pickNames() || 'ton appareil de jeu') + (S.speed.ping ? ', délai ' + S.speed.ping + ' ms' : '') + '</div></div>';
+    if (S.game.on) h += '<button class="banner" data-a="tab:game" style="width:100%;text-align:left;color:inherit;font:inherit">' + svg('game', 22, C.jeu) + '<div><b>Mode jeu actif' + (S.gameSince ? ' depuis ' + dur((Date.now() - S.gameSince) / 60000) : '') + '</b><br>Priorité à ' + esc(pickNames() || 'ton appareil de jeu') + (S.speed.ping ? ', délai ' + S.speed.ping + ' ms' : '') + '</div></button>';
     h += speedPanel();
     h += '<div class="sec">Que veux-tu faire ?</div><div class="list">' +
       li('tab:game', C.jeu, 'game', 'Mode jeu', S.game.on ? 'Actif : ' + (pickNames() || 'ton appareil') + ' en premier' : 'Priorité à l\'appareil de ton choix', '<span class="sw' + (S.game.on ? ' on' : '') + '"></span>') +
@@ -295,9 +308,10 @@
       li('scan', C.or, 'antenna', 'Trouver la meilleure antenne', 'Teste chaque fréquence, environ 3 minutes') +
       li('speed', C.vert, 'speed', 'Tester ma vitesse', S.speed.running ? 'Mesure en cours…' : 'Environ 10 secondes') + '</div>' +
       '<div class="sec">Où est la box en ce moment ?</div>' +
-      '<div class="seg"><button class="' + (S.lock && S.lock.active ? 'on' : '') + '" data-a="home">À la maison</button>' +
-      '<button class="' + (S.lock && !S.lock.active ? 'on' : '') + '" data-a="auto">Ailleurs</button></div>' +
-      '<div class="hint">À la maison, la box garde ta meilleure fréquence (' + bandLabel(S.homeBand) + '). Ailleurs, elle choisit seule.</div>' +
+      '<div class="seg"><button class="' + (lockMode() === 'home' ? 'on' : '') + '" data-a="home">À la maison</button>' +
+      '<button class="' + (lockMode() === 'auto' ? 'on' : '') + '" data-a="auto">Ailleurs</button></div>' +
+      '<div class="hint">' + (lockMode() === 'other' ? 'La box garde la fréquence ' + bandLabel((S.lock.bands || [])[0]) + ', trouvée par la recherche. ' : '') +
+      'À la maison, elle garde ta fréquence Maison (' + bandLabel(S.homeBand) + '). Ailleurs, elle choisit seule.</div>' +
       '<div class="list" style="margin-top:26px">' + li('tab:settings', C.brume, 'gear', 'Réglages', 'Alertes, historique' + (S.native ? ', empreinte' : '')) +
       li('reboot', C.brume, 'reboot', 'Redémarrer la box', 'Internet coupé 1 à 2 minutes') + '</div>';
     return h;
@@ -358,7 +372,7 @@
     var q = quality(s.sinr, s.rsrp);
     h += '<div class="panel" style="display:flex;align-items:center;gap:14px"><div style="flex:1"><div style="font-size:13px;font-weight:700;color:' + C.brume + '">En ce moment</div>' +
       '<div class="disp" style="font-weight:700;font-size:20px;margin-top:4px">' + (s.antenna ? 'Antenne ' + esc(s.antenna) : '—') + '</div>' +
-      '<div style="color:' + C.brume + ';font-size:14px">' + bandLabel(s.band) + ', ' + (bandNick(s.band) || '—').toLowerCase() + '<br>' + (S.lock && S.lock.active ? 'Fréquence gardée' : 'Choix automatique') + '</div></div>' +
+      '<div style="color:' + C.brume + ';font-size:14px">' + bandLabel(s.band) + ', ' + (bandNick(s.band) || '—').toLowerCase() + '<br>' + ({ home: 'Fréquence Maison gardée', other: 'Fréquence gardée', auto: 'Choix automatique' })[lockMode()] + '</div></div>' +
       '<div style="text-align:center">' + miniBars(q) + '<div style="color:' + qColor(q.stars) + ';font-weight:800;margin-top:4px">' + q.label + '</div></div></div>';
     h += '<button class="btn" data-a="scan"' + (sc.running ? ' disabled' : '') + '>' + svg('search', 20) + (sc.running ? 'Recherche en cours…' : 'Chercher la meilleure antenne') + '</button>';
     if (sc.running || sc.done) {
@@ -374,9 +388,11 @@
           (r.available ? '<span style="text-align:center">' + miniBars(qq) + '<span style="display:block;font-size:12px;font-weight:700;color:' + qColor(qq.stars) + '">' + qq.label + '</span></span>' : '<span class="go">—</span>') + '</div>';
       });
       h += '</div>';
+      if (sc.done && sc.best && sc.best !== S.homeBand)
+        h += '<button class="btn ghost" data-a="homeband:' + sc.best + '">Garder ' + bandLabel(sc.best) + ' comme fréquence Maison</button>';
     }
-    h += '<div class="sec">Ma fréquence « Maison »</div><div class="levels gold">' + [38, 20, 3].map(function (b) {
-      return '<button class="' + (S.homeBand === b ? 'on' : '') + '" data-a="homeband:' + b + '"><b>' + bandLabel(b) + '</b><span>bande ' + b + '</span></button>';
+    h += '<div class="sec">Ma fréquence « Maison »</div><div class="levels gold">' + BANDS.map(function (b) {
+      return '<button class="' + (S.homeBand === b ? 'on' : '') + '" data-a="homeband:' + b + '"><b>' + bandLabel(b).replace(' (FDD)', '') + '</b><span>bande ' + b + '</span></button>';
     }).join('') + '</div>' +
       '<div class="note">La recherche teste chaque fréquence 4G et garde la plus propre et la moins chargée. Avant d\'emporter la box ailleurs, touche « Ailleurs » sur l\'accueil.</div>';
     return h;
@@ -403,7 +419,15 @@
     var h = '<div class="lead" style="margin-top:14px">Touche un appareil pour lui couper internet, l\'exclure du Wi-Fi, le renommer ou le supprimer.</div>';
     h += '<div class="sec">Connectés maintenant, ' + c.length + '</div>' + (c.length ? '<div class="list">' + c.map(row).join('') + '</div>' : '<div class="note">Aucun appareil connecté pour l\'instant.</div>');
     if (x.length) h += '<div class="sec">Exclus du Wi-Fi, ' + x.length + '</div><div class="list">' + x.map(row).join('') + '</div>';
-    if (p.length) h += '<div class="sec">Déjà venus, ' + p.length + '</div><div class="list">' + p.map(row).join('') + '</div>';
+    if (p.length) {
+      var named = p.filter(function (d) { return !unnamed(d); }), anon = p.filter(unnamed);
+      h += '<div class="sec">Déjà venus, ' + p.length + '</div>';
+      if (named.length) h += '<div class="list">' + named.map(row).join('') + '</div>';
+      if (anon.length) {
+        if (S.showPast) h += '<div class="list" style="margin-top:10px">' + anon.map(row).join('') + '</div>';
+        h += '<button class="link" data-a="showpast">' + (S.showPast ? 'Masquer les appareils sans nom' : 'Voir ' + anon.length + ' appareil' + (anon.length > 1 ? 's' : '') + ' sans nom') + '</button>';
+      }
+    }
     return h;
   }
 
@@ -422,7 +446,8 @@
   function viewGuest() {
     var g = S.guest, h = backRow() + '<div class="h1">Wi-Fi invité</div>';
     if (S.guestBusy) return h + '<div class="panel" style="text-align:center"><div class="spin" style="margin:6px auto 14px"></div><b>' + esc(S.guestBusy) + '</b><div class="hint" style="margin:8px 0 0">Le Wi-Fi de la box redémarre : ton téléphone peut se déconnecter quelques secondes.</div></div>';
-    if (!g) return h + '<div class="panel" style="text-align:center"><div class="spin" style="margin:6px auto"></div></div>';
+    if (!g && !S.guestChecked) return h + '<div class="panel" style="text-align:center"><div class="spin" style="margin:6px auto"></div></div>';
+    if (!g) return h + '<div class="note">Je n\'arrive pas à lire le Wi-Fi invité de ta box pour l\'instant.</div><button class="btn ghost" data-a="tab:guest">Réessayer</button>';
     if (!g.on) {
       h += '<div class="lead">Un réseau à part pour tes amis. Ils ont internet sans connaître le mot de passe de ton Wi-Fi, et il s\'éteint tout seul.</div>' +
         '<div class="sec">Pendant combien de temps ?</div><div class="levels four ciel">' + GUEST_DUR.map(function (o) {
@@ -433,7 +458,7 @@
       return h;
     }
     var left = S.guestUntil ? S.guestUntil - Date.now() : 0;
-    h += '<div class="qrcard">' + qrSvg(wifiQrText(g.ssid, g.pass), 216) +
+    h += '<div class="qrcard">' + qrSvg(wifiQrText(g.ssid, g.pass, g.hideRaw === '1'), 216) +
       '<div class="nm">' + esc(g.ssid) + '</div><div class="pw">' + esc(g.pass) + '</div>' +
       '<div class="cap">Ton ami ouvre l\'appareil photo et vise ce code : il est connecté.</div></div>';
     h += '<div class="timer"><span class="tt"><b>' + (S.guestUntil ? dur(left / 60000) : 'Sans limite') + '</b><span>' +
@@ -601,6 +626,7 @@
     // ce que Safari reconnaît comme une connexion réussie (il propose alors d'enregistrer le mot de passe).
     form.addEventListener('submit', function (e) { e.preventDefault(); submitLogin(); });
     el.querySelector('[data-close]').addEventListener('click', function () { hide(); });
+    ['keydown', 'keyup', 'keypress', 'input'].forEach(function (t) { el.addEventListener(t, function (e) { e.stopPropagation(); }); });
     var hb = el.querySelector('[data-help]');
     if (hb) hb.addEventListener('click', function () { el.querySelector('.help').classList.toggle('on'); });
     return el;
@@ -620,7 +646,7 @@
       S.needLogin = false; S.loginMsg = ''; S.autoFailed = false;
       nat('saveCredentials', u || 'admin', pw);
       syncLogin();
-      await refreshStatus(); await refreshLock(); await refreshDevices(); await refreshGuest();
+      await refreshStatus(); await resumeScan(); await refreshLock(); await refreshDevices(); await refreshGuest();
       render();
     } else { S.loginMsg = r.msg; msg.textContent = r.msg; }
   }
@@ -712,7 +738,8 @@
       body = (titles[S.tab] ? '<div class="h1">' + titles[S.tab] + '</div>' : '') + (views[S.tab] || viewHome)();
     }
     var state = '';
-    if (S.driver && s && !S.needLogin) state = '<span class="state"><i style="background:' + (s.connected ? C.vert : C.rouge) + '"></i>' + (s.connected ? 'En ligne' : 'Hors ligne') + '</span>';
+    if (S.driver && s && !S.needLogin) state = S.unreachable >= 2 ? '<span class="state"><i style="background:' + C.brume + '"></i>Box injoignable</span>'
+      : '<span class="state"><i style="background:' + (s.connected ? C.vert : C.rouge) + '"></i>' + (s.connected ? 'En ligne' : 'Hors ligne') + '</span>';
     var navOn = S.ready && (S.away || (S.driver && !S.needLogin));
     var cur = S.tab === 'guest' || S.tab === 'settings' ? (S.away ? S.tab : 'home') : S.tab;
     var nav = navOn ? '<nav class="nav">' + tabs.map(function (t) {
