@@ -75,11 +75,12 @@ footer{color:var(--brume);font-size:13px;margin-top:56px;opacity:.75}
       <li><i></i><span><b>Appareils connectés</b> : couper internet, exclure du Wi-Fi, renommer</span></li>
       <li><i></i><span><b>Wi-Fi invité</b> avec minuterie et QR code pour tes amis</span></li>
       <li><i></i><span><b>Historique</b> des coupures et des vitesses, avec un rapport à envoyer à Orange</span></li>
+      <li><i></i><span><b>Face ID</b> : tu tapes le mot de passe de la box une seule fois</span></li>
     </ul>
   </section>
 
   <h2>Installer le favori</h2>
-  <p class="sub">Deux minutes, une seule fois. Fais-le dans Safari, sur cette page.</p>
+  <p class="sub">Trois minutes, une seule fois. Fais-le dans Safari, sur cette page.</p>
   <ol>
     <li>
       <h3>Copie le code du favori</h3>
@@ -100,7 +101,12 @@ footer{color:var(--brume);font-size:13px;margin-top:56px;opacity:.75}
       <h3>Ouvre MaBox sur ta box</h3>
       <p>Connecte ton iPhone au Wi-Fi de ta Flybox, ouvre sa page dans Safari, puis touche ton favori <strong>MaBox</strong>.</p>
       <a class="btn ghost" href="http://192.168.1.1/">Ouvrir la page de ma box</a>
-      <p class="note">Si la page ne s'ouvre pas, regarde l'adresse écrite sur l'autocollant sous ta box (souvent 192.168.1.1). Le mot de passe est au même endroit : Safari peut le garder et le remplir avec Face ID.</p>
+      <p class="note">Si la page ne s'ouvre pas, regarde l'adresse écrite sur l'autocollant sous ta box (souvent 192.168.1.1). Le mot de passe de la box est au même endroit.</p>
+    </li>
+    <li>
+      <h3>Active Face ID</h3>
+      <p>À ta première connexion, tape le mot de passe de la box : Safari propose de l'<strong>enregistrer</strong>, accepte. Les fois suivantes, touche le champ mot de passe puis la suggestion avec la clé : <strong>Face ID</strong> remplit tout et MaBox se connecte seule.</p>
+      <p class="note">Safari ne propose rien ? Ouvre l'app <strong>Mots de passe</strong> (ou Réglages, Mots de passe), touche <strong>+</strong> et ajoute le site 192.168.1.1 avec l'identifiant admin et le mot de passe de la box.</p>
     </li>
   </ol>
 
@@ -109,7 +115,7 @@ footer{color:var(--brume);font-size:13px;margin-top:56px;opacity:.75}
     <h3>Ça marche avec quelles box ?</h3>
     <p>Contrôle complet avec la Flybox 4G Orange à logiciel Tozed (comme la CP02). Sur un autre modèle, MaBox mesure déjà ta vitesse et prépare une fiche de ta box : envoie-la pour que ton modèle soit ajouté.</p>
     <h3>Et mon mot de passe ?</h3>
-    <p>Il reste sur ton téléphone. MaBox parle directement à ta box, sans passer par un serveur. Seul le test de vitesse contacte les serveurs de Cloudflare.</p>
+    <p>Il reste sur ton téléphone, rangé par Safari dans tes mots de passe et protégé par Face ID. MaBox parle directement à ta box, sans passer par un serveur. Seul le test de vitesse contacte les serveurs de Cloudflare.</p>
     <h3>Sur Android ?</h3>
     <p>Mêmes étapes dans Chrome. Pour l'ouvrir sur la page de ta box, tape « MaBox » dans la barre d'adresse et choisis le favori.</p>
     <h3>Le favori marche sans internet ?</h3>

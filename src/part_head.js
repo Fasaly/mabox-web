@@ -485,31 +485,42 @@
 
     // --- Wi-Fi invité : c'est le 2e réseau 2,4 GHz de la box (SSID2)
     guestInfo: async function () {
-      var j = await FB.get(['tz_ssid2_enable', 'SSID2', 'AuthMode2', 'EncrypType2', 'HideSSID2', 'MAX_Access_num2', 'WPAPSK2', 'pmf_status1']);
-      if (j.SSID2 == null && j.tz_ssid2_enable == null) return null;
+      var j = await FB.get(['loginfo', 'tz_ssid2_enable', 'SSID2', 'AuthMode2', 'EncrypType2', 'HideSSID2', 'MAX_Access_num2', 'WPAPSK2', 'pmf_status1']);
+      // Déconnecté de la box : les valeurs arrivent vides, l'état est inconnu
+      if (j.loginfo !== 'ok' || j.tz_ssid2_enable == null || j.tz_ssid2_enable === '') return null;
       return {
         on: j.tz_ssid2_enable === '1', ssid: j.SSID2 || '', pass: j.WPAPSK2 || '', auth: j.AuthMode2 || '',
         hideRaw: j.HideSSID2 || '0', max: j.MAX_Access_num2 || '16', pmf: j.pmf_status1 || '0'
       };
     },
     guestSecure: function (g) { return /WPA/.test(g.auth) && g.pass.length >= 8; },
-    guestConfig: async function (g, ssid, pass) {
+    guestConfig: async function (g, ssid, pass, relogin) {
       await FB.post({
         goformId: 'SET_WIFI_SSID4_SETTINGS', ssid: ssid, broadcastSsidEnabled: g.hideRaw, MAX_Access_num2: g.max,
         security_mode: 'WPA2PSK', passphrase: b64(pass), cipher: '1', security_shared_mode: '1', show_qrcode_flag: '0',
         wep_default_key: '0', wep_key_1: '12345', wep_key_2: '', wep_key_3: '', wep_key_4: '', WEP1Select: '0',
         pmf_status: g.pmf, guest_timer_select: '0'
       });
-      return FB.guestWait(function (x) { return x.ssid === ssid && x.pass === pass; });
+      return FB.guestWait(function (x) { return x.ssid === ssid && x.pass === pass; }, relogin);
     },
-    guestSwitch: async function (on) {
+    guestSwitch: async function (on, relogin) {
       try { await FB.post({ goformId: 'SET_WIFI_INFO2', wifiEnabled: on ? '1' : '0', wifiOrder: '1' }); } catch (e) {}
-      return FB.guestWait(function (x) { return x.on === on; });
+      return FB.guestWait(function (x) { return x.on === on; }, relogin);
     },
     // Le Wi-Fi de la box redémarre : on attend qu'elle réponde de nouveau avec le bon réglage.
-    guestWait: async function (ok) {
+    // Elle peut aussi nous déconnecter : on se reconnecte si on peut, sinon on le dit ('logout').
+    guestWait: async function (ok, relogin) {
       for (var i = 0; i < 30; i++) {
-        try { var g = await FB.guestInfo(); if (g && ok(g)) return g; } catch (e) {}
+        var g = null, li = null;
+        try { g = await FB.guestInfo(); } catch (e) {}
+        if (g && ok(g)) return g;
+        if (!g) {
+          try { li = (await FB.get(['loginfo'])).loginfo; } catch (e) { li = null; } // null : box injoignable
+          if (li != null && li !== 'ok') {
+            if (!relogin || !(await relogin())) return 'logout';
+            continue;
+          }
+        }
         await sleep(2000);
       }
       return null;

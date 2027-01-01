@@ -541,14 +541,103 @@
       '<div class="row"><button data-a="retry">Réessayer</button></div></div>';
   }
 
-  function viewLogin() {
-    return '<div class="hero" style="padding-top:26px">' + waves({ stars: 0 }) + '</div>' +
-      '<div class="h1" style="text-align:center">Connecte-toi à ta box</div>' +
-      '<div class="lead" style="text-align:center;margin:0 auto">Le mot de passe est sur l\'autocollant sous la box. ' + (S.native ? 'Tu ne le tapes qu\'une fois : ensuite ton empreinte suffit.' : 'Safari peut le garder et le remplir avec Face ID la prochaine fois.') + '</div>' +
-      '<form data-f="login" autocomplete="on" style="margin-top:12px"><label>Identifiant</label><input name="username" autocomplete="username" value="admin">' +
-      '<label>Mot de passe de la box</label><input name="password" type="password" autocomplete="current-password">' +
-      (S.loginMsg ? '<div style="color:' + C.rouge + ';margin-top:12px;font-weight:600;font-size:14px">' + esc(S.loginMsg) + '</div>' : '') +
-      '<button class="btn" type="submit">Se connecter</button></form>';
+  // ---- Connexion : formulaire dans la page elle-même (hors Shadow DOM) pour que
+  // Safari puisse enregistrer le mot de passe et le remplir avec Face ID.
+  var loginEl = null;
+  var LOGIN_CSS = [
+    '#mabox-login{position:fixed;inset:0;z-index:2147483647;background:' + C.nuit + ';color:' + C.texte + ';font:16px/1.45 "MB Manrope",-apple-system,system-ui,sans-serif;overflow-y:auto;-webkit-overflow-scrolling:touch;-webkit-font-smoothing:antialiased;text-align:left}',
+    '#mabox-login *{box-sizing:border-box;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;line-height:inherit;letter-spacing:normal;text-transform:none;box-shadow:none;float:none;text-align:inherit}',
+    '#mabox-login .in{max-width:460px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 16px) 22px calc(env(safe-area-inset-bottom) + 36px)}',
+    '#mabox-login .brand{font:700 21px/1 "MB Unbounded",system-ui,sans-serif;letter-spacing:-.4px}#mabox-login .brand em{font-style:normal;color:' + C.or + '}',
+    '#mabox-login .face{display:block;margin:42px 0 20px}',
+    '#mabox-login h1{display:block;font:700 27px/1.15 "MB Unbounded",system-ui,sans-serif;letter-spacing:-.6px}',
+    '#mabox-login p{display:block;color:' + C.brume + ';margin-top:10px;font-size:15px}',
+    '#mabox-login p strong{color:' + C.texte + ';font-weight:700}',
+    '#mabox-login label{display:block;font-size:13px;font-weight:700;color:' + C.brume + ';margin-top:18px}',
+    '#mabox-login input{display:block;width:100%;background:' + C.encre + ';border:1px solid ' + C.ligne + ';border-radius:14px;padding:15px;font-size:16px;margin-top:8px;-webkit-appearance:none;appearance:none;outline:none}',
+    '#mabox-login input:focus{border-color:' + C.or + '}',
+    '#mabox-login .msg{display:block;color:#FF7A80;font-weight:700;font-size:14px;margin-top:14px}',
+    '#mabox-login button{display:block;width:100%;border-radius:16px;padding:16px;font-weight:800;font-size:16px;text-align:center;cursor:pointer}',
+    '#mabox-login .go{background:' + C.or + ';color:#1A1500;margin-top:18px}',
+    '#mabox-login .go:disabled{opacity:.55}',
+    '#mabox-login .lnk{color:' + C.brume + ';text-decoration:underline;text-underline-offset:3px;font-weight:600;font-size:15px;padding:12px;margin-top:10px}',
+    '#mabox-login .help{display:none;background:' + C.encre + ';border:1px solid ' + C.ligne + ';border-radius:16px;padding:14px 16px;margin-top:8px;font-size:14px;color:' + C.brume + '}',
+    '#mabox-login .help.on{display:block}#mabox-login .help b{color:' + C.texte + '}#mabox-login .help ol{margin:8px 0 0 18px;padding:0}#mabox-login .help li{display:list-item;margin-top:6px}'
+  ].join('');
+  var FACE = '<svg class="face" width="58" height="58" viewBox="0 0 58 58" fill="none" stroke="' + C.or + '" stroke-width="3" stroke-linecap="round" aria-hidden="true">' +
+    '<path d="M4 17V9a5 5 0 0 1 5-5h8M41 4h8a5 5 0 0 1 5 5v8M54 41v8a5 5 0 0 1-5 5h-8M17 54H9a5 5 0 0 1-5-5v-8"/>' +
+    '<path d="M20 22v4M38 22v4M29 23v10h-3M21 39c4.5 4 11.5 4 16 0"/></svg>';
+
+  function buildLogin() {
+    var el = document.createElement('div');
+    el.id = 'mabox-login';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', 'Connexion à la box');
+    var ios = !S.native;
+    el.innerHTML = '<style>' + LOGIN_CSS + '</style><div class="in"><div class="brand">Ma<em>Box</em></div>' + FACE +
+      '<h1>Connecte-toi à ta box</h1>' +
+      '<p>' + (S.native ? 'Tu ne tapes le mot de passe qu\'une fois : ensuite ton empreinte suffit.'
+        : 'Touche le champ <strong>mot de passe</strong> : Safari le remplit avec <strong>Face ID</strong> et MaBox se connecte.') + '</p>' +
+      '<form autocomplete="on">' +
+      '<label for="mabox-user">Identifiant</label><input id="mabox-user" name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" value="admin">' +
+      '<label for="mabox-pass">Mot de passe de la box</label><input id="mabox-pass" name="password" type="password" autocomplete="current-password">' +
+      '<span class="msg" role="alert"></span>' +
+      '<button class="go" type="submit">Se connecter</button></form>' +
+      (ios ? '<button class="lnk" type="button" data-help>Face ID ne se propose pas ?</button>' +
+        '<div class="help"><b>Enregistre le mot de passe une fois :</b><ol>' +
+        '<li>Tape-le ici et connecte-toi : Safari propose de l\'enregistrer, accepte.</li>' +
+        '<li>Sinon, ouvre l\'app <b>Mots de passe</b> (ou Réglages, Mots de passe), touche <b>+</b> et ajoute le site <b>' + esc(location.host) + '</b>, l\'identifiant <b>admin</b> et le mot de passe écrit sous la box.</li>' +
+        '<li>La prochaine fois, touche le champ mot de passe puis la suggestion avec la clé : Face ID remplit tout.</li></ol></div>' : '') +
+      '<button class="lnk" type="button" data-close>Fermer MaBox</button></div>';
+    var form = el.querySelector('form'), pass = el.querySelector('#mabox-pass'), user = el.querySelector('#mabox-user');
+    var last = '';
+    // Remplissage par Safari (Face ID) : le mot de passe arrive d'un coup, on se connecte tout seul.
+    pass.addEventListener('input', function () {
+      var v = pass.value;
+      if (v.length - last.length >= 4 && user.value) setTimeout(function () { if (!S.busy) submitLogin(); }, 250);
+      last = v;
+    });
+    // Rien ne part sur le réseau en clair : MaBox se connecte elle-même, puis retire le formulaire,
+    // ce que Safari reconnaît comme une connexion réussie (il propose alors d'enregistrer le mot de passe).
+    form.addEventListener('submit', function (e) { e.preventDefault(); submitLogin(); });
+    el.querySelector('[data-close]').addEventListener('click', function () { hide(); });
+    var hb = el.querySelector('[data-help]');
+    if (hb) hb.addEventListener('click', function () { el.querySelector('.help').classList.toggle('on'); });
+    return el;
+  }
+
+  var loginBusy = false;
+  async function submitLogin() {
+    if (loginBusy || !loginEl) return;
+    var u = loginEl.querySelector('#mabox-user').value.trim(), pw = loginEl.querySelector('#mabox-pass').value;
+    var msg = loginEl.querySelector('.msg'), btn = loginEl.querySelector('.go');
+    if (!pw) { msg.textContent = 'Entre le mot de passe de la box.'; return; }
+    loginBusy = true; btn.disabled = true; btn.textContent = 'Connexion…'; msg.textContent = '';
+    var r;
+    try { r = await FB.login(u || 'admin', pw); } catch (e) { r = { ok: false, msg: 'La box ne répond pas. Vérifie le Wi-Fi.' }; }
+    loginBusy = false; btn.disabled = false; btn.textContent = 'Se connecter';
+    if (r.ok) {
+      S.needLogin = false; S.loginMsg = ''; S.autoFailed = false;
+      nat('saveCredentials', u || 'admin', pw);
+      syncLogin();
+      await refreshStatus(); await refreshLock(); await refreshDevices(); await refreshGuest();
+      render();
+    } else { S.loginMsg = r.msg; msg.textContent = r.msg; }
+  }
+
+  // Affiche ou retire le formulaire selon l'état. Retiré du document (pas seulement caché)
+  // après la connexion : Safari y voit la fin d'une connexion réussie.
+  function syncLogin() {
+    var want = S.ready && S.driver && S.needLogin && !S.away && host.style.display !== 'none';
+    if (want) {
+      if (!loginEl) loginEl = buildLogin();
+      if (!loginEl.parentNode) document.documentElement.appendChild(loginEl);
+      var m = loginEl.querySelector('.msg');
+      if (m && !loginBusy && S.loginMsg && m.textContent !== S.loginMsg) m.textContent = S.loginMsg;
+    } else if (loginEl && loginEl.parentNode) {
+      loginEl.parentNode.removeChild(loginEl);
+      loginEl = null;
+    }
   }
 
   function act(name, icon, label, color) {
@@ -615,7 +704,7 @@
       tabs = AWAY_TABS;
       body = viewAway() + (S.tab === 'settings' ? viewSettings().replace(backRow(), '') : '<div class="h1">Historique</div>' + viewHistory());
     }
-    else if (S.driver && S.needLogin) body = viewLogin();
+    else if (S.driver && S.needLogin) body = '<div style="height:60vh"></div>';
     else if (!S.driver) body = viewUniversal();
     else {
       var titles = { game: 'Mode jeu', antenna: 'Antennes', devices: 'Appareils', history: 'Historique' };
@@ -638,6 +727,7 @@
       (S.busy ? '<div class="overlay"><div class="spin"></div><div>' + esc(S.busy) + '</div></div>' : '') +
       modalHtml() + (S.toast ? '<div class="toast" role="status">' + esc(S.toast) + '</div>' : '') + '</div>';
     var ne = root.querySelector('.main'); if (ne) ne.scrollTop = scrollTop;
+    syncLogin();
   }
 
   var toastTimer = null;

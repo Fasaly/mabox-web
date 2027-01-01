@@ -164,6 +164,16 @@
 
   // ---- Wi-Fi invité
   function setGuestUntil(ms) { S.guestUntil = ms; store.set('guest_until', ms); nat('guestSchedule', String(ms)); }
+  async function relogin() {
+    if (!S.native || S.autoFailed) return false;
+    S.autoAt = 0;
+    await nativeAutoLogin();
+    return FB.loggedIn();
+  }
+  function loggedOutDuringWifi() {
+    S.needLogin = true;
+    S.loginMsg = 'Le Wi-Fi de la box a redémarré et elle t\'a déconnecté. Reconnecte-toi : MaBox vérifiera le Wi-Fi invité.';
+  }
   async function guestRun(label, fn) {
     if (S.guestBusy) return;
     S.guestBusy = label; quiet(90000); render();
@@ -175,10 +185,13 @@
       var g = S.guest || await FB.guestInfo();
       if (!g) { toast('Cette box ne propose pas de Wi-Fi invité.'); return; }
       if (!FB.guestSecure(g)) {
-        g = await FB.guestConfig(g, g.ssid || 'MaBox-Invites', newGuestPass());
+        g = await FB.guestConfig(g, g.ssid || 'MaBox-Invites', newGuestPass(), relogin);
+        if (g === 'logout') { loggedOutDuringWifi(); return; }
         if (!g) { toast("La box n'a pas accepté le mot de passe du Wi-Fi invité."); return; }
       }
-      var r = await FB.guestSwitch(true);
+      var r = await FB.guestSwitch(true, relogin);
+      // Si la box nous a déconnectés, l'ordre est sans doute passé : on garde la minuterie.
+      if (r === 'logout') { setGuestUntil(S.guestDur ? Date.now() + S.guestDur : 0); S.guest = null; loggedOutDuringWifi(); return; }
       if (!r) { toast("La box n'a pas allumé le Wi-Fi invité. Réessaie."); return; }
       S.guest = r; setGuestUntil(S.guestDur ? Date.now() + S.guestDur : 0);
       toast('Wi-Fi invité allumé.');
@@ -186,7 +199,9 @@
   }
   async function guestOff(auto) {
     await guestRun('Extinction du Wi-Fi invité…', async function () {
-      var r = await FB.guestSwitch(false);
+      var r = await FB.guestSwitch(false, relogin);
+      // Déconnectés : on garde la minuterie, MaBox revérifiera après la reconnexion.
+      if (r === 'logout') { S.guest = null; if (!S.guestUntil) setGuestUntil(Date.now()); loggedOutDuringWifi(); return; }
       if (!r) { toast("La box n'a pas éteint le Wi-Fi invité. Réessaie."); return; }
       S.guest = r; setGuestUntil(0);
       toast(auto ? 'Wi-Fi invité éteint : le temps est écoulé.' : 'Wi-Fi invité éteint.');
@@ -196,7 +211,7 @@
     if (!S.driver || S.needLogin || !S.guestUntil || Date.now() < S.guestUntil || S.guestBusy) return;
     if (!S.guest) await refreshGuest();
     if (S.guest && S.guest.on) await guestOff(true);
-    else setGuestUntil(0);
+    else if (S.guest) setGuestUntil(0);
   }
 
   // ---- rapport pour Orange
@@ -328,7 +343,8 @@
     if (k === 'guest-more') { var base = S.guestUntil && S.guestUntil > Date.now() ? S.guestUntil : Date.now(); setGuestUntil(base + 30 * 60000); render(); toast("Le Wi-Fi invité s'éteindra à " + hhmm(new Date(S.guestUntil)) + '.'); return; }
     if (k === 'guest-newpass') {
       await guestRun('Nouveau mot de passe…', async function () {
-        var r = await FB.guestConfig(S.guest, S.guest.ssid, newGuestPass());
+        var r = await FB.guestConfig(S.guest, S.guest.ssid, newGuestPass(), relogin);
+        if (r === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
         if (r) { S.guest = r; toast('Nouveau mot de passe : fais scanner le nouveau code.'); } else toast('La box a refusé le nouveau mot de passe.');
       });
       return;
@@ -401,7 +417,8 @@
       S.modal = null;
       if (!nm || !S.guest) { render(); return; }
       await guestRun('Renommage du Wi-Fi invité…', async function () {
-        var r = await FB.guestConfig(S.guest, nm, S.guest.pass);
+        var r = await FB.guestConfig(S.guest, nm, S.guest.pass, relogin);
+        if (r === 'logout') { S.guest = null; loggedOutDuringWifi(); return; }
         if (r) { S.guest = r; toast('Le Wi-Fi invité s\'appelle maintenant ' + nm + '.'); } else toast('La box a refusé ce nom.');
       });
     }
@@ -467,6 +484,7 @@
   function hide() {
     flushRec();
     host.style.display = 'none';
+    syncLogin();
     document.documentElement.style.overflow = '';
     showPill();
   }
